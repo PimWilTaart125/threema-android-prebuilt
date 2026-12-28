@@ -16,6 +16,7 @@ import ch.threema.app.services.LifetimeService
 import ch.threema.app.startup.AppStartupMonitor
 import ch.threema.app.utils.ConfigUtils
 import ch.threema.base.utils.getThreemaLogger
+import ch.threema.localcrypto.MasterKeyProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -30,6 +31,7 @@ object GlobalBroadcastReceivers : KoinComponent {
     private val globalAppState: GlobalAppState by inject()
     private val appRestrictionService: AppRestrictionService by inject()
     private val lifetimeService: LifetimeService by inject()
+    private val masterKeyProvider: MasterKeyProvider by inject()
 
     private val coroutineScope = CoroutineScope(Dispatchers.IO)
 
@@ -122,6 +124,10 @@ object GlobalBroadcastReceivers : KoinComponent {
             context.registerReceiver(
                 object : BroadcastReceiver() {
                     override fun onReceive(context: Context, intent: Intent) {
+                        if (masterKeyProvider.isLocked()) {
+                            logger.info("Restrictions have changed, but master key is locked, skipping reload")
+                            return
+                        }
                         logger.info("Restrictions have changed. Updating restrictions")
                         appRestrictionService.reload()
                     }

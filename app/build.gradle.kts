@@ -1,4 +1,4 @@
-import com.android.build.gradle.internal.api.ApkVariantOutputImpl
+import com.android.build.api.variant.FilterConfiguration
 import com.android.build.gradle.internal.tasks.factory.dependsOn
 import config.BuildFeatureFlags
 import config.PublicKeys
@@ -32,10 +32,16 @@ if (gradle.startParameter.taskRequests.toString().contains("Hms")) {
     }
 }
 
+// AGP refuses app bundles when ABI splits produce multiple shrunk-resources files,
+// so splits are disabled for bundle jobs.
+val isBundleTask = gradle.startParameter.taskRequests.any { request ->
+    request.args.any { it.substringAfterLast(':').startsWith("bundle") }
+}
+
 /**
  * Only use the scheme "<major>.<minor>.<patch>" for the appVersion
  */
-val appVersion = "6.7.1"
+val appVersion = "6.7.2"
 
 /**
  * betaSuffix with leading dash (e.g. `-beta1`).
@@ -44,7 +50,18 @@ val appVersion = "6.7.1"
  */
 val betaSuffix = ""
 
-val defaultVersionCode = 1260
+val defaultVersionCode = 1261
+
+/**
+ * Optional prefix for the version code of app bundles (resulting in `prefix * 1_000_000 + defaultVersionCode`),
+ * e.g. `-PbundleVersionCodePrefix=2`. Only needed by builds that have already published bundles with such a prefix.
+ * By default, app bundles use [defaultVersionCode] unaltered.
+ */
+val bundleVersionCodePrefix: Int? = providers.gradleProperty("bundleVersionCodePrefix")
+    .orNull
+    ?.let { value ->
+        value.toIntOrNull() ?: error("bundleVersionCodePrefix must be an integer, but was '$value'")
+    }
 
 /**
  * Map with keystore paths (if found).
@@ -191,30 +208,13 @@ android {
 
     splits {
         abi {
-            isEnable = true
+            isEnable = !isBundleTask
             reset()
             if (project.hasProperty("noAbiSplits")) {
                 isUniversalApk = true
             } else {
                 include("armeabi-v7a", "x86", "arm64-v8a", "x86_64")
                 isUniversalApk = project.hasProperty("buildUniversalApk")
-            }
-        }
-    }
-
-    // Assign different version code for each output
-    android.applicationVariants.all {
-        outputs.all {
-            if (this is ApkVariantOutputImpl) {
-                val abi = getFilter("ABI")
-                val abiVersionCode = when (abi) {
-                    "armeabi-v7a" -> 2
-                    "arm64-v8a" -> 3
-                    "x86" -> 8
-                    "x86_64" -> 9
-                    else -> 0
-                }
-                versionCodeOverride = abiVersionCode * 1_000_000 + defaultVersionCode
             }
         }
     }
@@ -805,14 +805,38 @@ composeCompiler {
     stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("stability_config.conf"))
 }
 
-// Only build relevant buildType / flavor combinations
 androidComponents {
+    // Only build relevant buildType / flavor combinations
     beforeVariants { variant ->
         val name = variant.name
         if (variant.buildType == "release" && buildFlavorsWithoutRelease.any { it in name }) {
             variant.enable = false
         }
     }
+
+    // Give each ABI-specific APK its own version code. Outputs without an ABI filter (universal apk,
+    // -PnoAbiSplits) keep the default version code, as do app bundles unless a prefix is configured.
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abi = output.filters
+                .find { it.filterType == FilterConfiguration.FilterType.ABI }
+                ?.identifier
+            val prefix = when {
+                abi != null -> abiVersionCodePrefix(abi)
+                isBundleTask -> bundleVersionCodePrefix
+                else -> null
+            } ?: return@forEach
+            output.versionCode.set(prefix * 1_000_000 + defaultVersionCode)
+        }
+    }
+}
+
+fun abiVersionCodePrefix(abi: String): Int = when (abi) {
+    "armeabi-v7a" -> 2
+    "arm64-v8a" -> 3
+    "x86" -> 8
+    "x86_64" -> 9
+    else -> error("No version code prefix defined for ABI $abi")
 }
 
 dependencies {

@@ -237,6 +237,10 @@ public class SendMediaActivity extends ThreemaLegacyActivity implements
 
         this.activityParentLayout = findViewById(R.id.activity_parent);
 
+        // This must be initialized before the early returns below, as the activity can still go
+        // through lifecycle callbacks like onSaveInstanceState while it is finishing.
+        this.mediaAdapterManager = new MediaAdapterManager(this);
+
         Intent intent = getIntent();
         this.pickFromCamera = intent.getBooleanExtra(AppConstants.INTENT_DATA_PICK_FROM_CAMERA, false);
         this.useExternalCamera = intent.getBooleanExtra(EXTRA_USE_EXTERNAL_CAMERA, false);
@@ -288,8 +292,6 @@ public class SendMediaActivity extends ThreemaLegacyActivity implements
             finish();
             return;
         }
-
-        this.mediaAdapterManager = new MediaAdapterManager(this);
 
         this.sendMediaAdapter = new SendMediaAdapter(getSupportFragmentManager(), getLifecycle(), mediaAdapterManager, this.viewPager);
 

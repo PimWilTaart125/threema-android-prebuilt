@@ -159,11 +159,6 @@ class AppRestrictionServiceImpl(
             return
         }
 
-        val licenseService = licenseService
-            ?: run {
-                logger.error("User license service not available")
-                return
-            }
         if (licenseService !is LicenseServiceUser) {
             logger.error("License service is of wrong type: {}", licenseService.javaClass)
             return

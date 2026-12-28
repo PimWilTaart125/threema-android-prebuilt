@@ -674,18 +674,15 @@ class FileServiceImpl(
         }
 
         try {
-            val thumbnailMimeType = message.fileData.thumbnailMimeType
-            if (thumbnailMimeType != null) {
-                val prefix = FileUtil.getMediaFilenamePrefix(message)
-                val suffix = if (MimeUtil.MIME_TYPE_IMAGE_PNG == thumbnailMimeType) ".png" else ".jpg"
-                val outputFile = createShareableTempFile(prefix, suffix)
+            val prefix = FileUtil.getMediaFilenamePrefix(message)
+            val suffix = if (message.fileData.thumbnailMimeType == MimeUtil.MIME_TYPE_IMAGE_PNG) ".png" else ".jpg"
+            val outputFile = createShareableTempFile(prefix, suffix)
 
-                fileHandle.read()?.use { inputStream ->
-                    appContext.contentResolver.openOutputStream(Uri.fromFile(outputFile))?.use { outputStream ->
-                        val numBytes = inputStream.copyTo(outputStream)
-                        if (numBytes in 1..maxSize) {
-                            return FileProviderUtil.getUriForFile(appContext, outputFile)
-                        }
+            fileHandle.read()?.use { inputStream ->
+                appContext.contentResolver.openOutputStream(Uri.fromFile(outputFile))?.use { outputStream ->
+                    val numBytes = inputStream.copyTo(outputStream)
+                    if (numBytes in 1..maxSize) {
+                        return FileProviderUtil.getUriForFile(appContext, outputFile)
                     }
                 }
             }

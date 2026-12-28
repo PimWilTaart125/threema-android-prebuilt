@@ -36,7 +36,17 @@ class PassphraseService : Service() {
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        showPersistentNotification()
+        try {
+            showPersistentNotification()
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                logger.warn("Not allowed to run passphrase service in foreground")
+            } else {
+                logger.logAndReportError("Failed to show persistent notification for passphrase service", e)
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 

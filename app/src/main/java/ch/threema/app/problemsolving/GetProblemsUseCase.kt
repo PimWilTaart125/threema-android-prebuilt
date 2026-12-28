@@ -43,7 +43,12 @@ class GetProblemsUseCase(
                 if (preferenceService.mustUseThreemaPush()) {
                     add(Problem.THREEMA_PUSH_BATTERY_OPTIMIZATION)
                 }
-                if (webClientSessionService.hasRunningSessions()) {
+                // The database may be closed, in which case running sessions cannot be checked.
+                // This must not crash the problem solver.
+                val hasRunningSessions = runCatching {
+                    webClientSessionService.hasRunningSessions()
+                }.getOrDefault(false)
+                if (hasRunningSessions) {
                     add(Problem.WEBCLIENT_BATTERY_OPTIMIZATION)
                 }
                 if (masterKeyManager.awaitIsProtectedWithRemoteSecret()) {
