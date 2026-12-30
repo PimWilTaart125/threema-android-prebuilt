@@ -2,35 +2,22 @@ package ch.threema.app.usecases
 
 import ch.threema.app.BuildConfig
 import ch.threema.app.BuildFlavor
-import ch.threema.app.multidevice.MultiDeviceManager
+import ch.threema.app.di.AppNotReadyException
 import ch.threema.app.work.MdmSource
 import ch.threema.base.HAS_DEV_FEATURES
+import ch.threema.base.crypto.NonceScope
 import ch.threema.testhelpers.TestTimeProvider
 import ch.threema.testhelpers.utcDate
 import io.mockk.every
 import io.mockk.mockk
 import java.util.Locale
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import org.koin.core.context.startKoin
-import org.koin.test.AutoCloseKoinTest
-import org.koin.test.mock.declare
 
-class GetDebugMetaDataUseCaseTest : AutoCloseKoinTest() {
-
-    @BeforeTest
-    fun setUp() {
-        startKoin { }
-    }
+class GetDebugMetaDataUseCaseTest {
 
     @Test
     fun `generate meta data string`() {
-        declare<MultiDeviceManager> {
-            mockk {
-                every { isMultiDeviceActive } returns true
-            }
-        }
         val getDebugMetaDataUseCase = GetDebugMetaDataUseCase(
             identityProvider = mockk {
                 every { hasIdentity() } returns true
@@ -56,12 +43,20 @@ class GetDebugMetaDataUseCaseTest : AutoCloseKoinTest() {
                     hasExternalMdmRestrictions = false,
                 )
             },
+            nonceStore = mockk {
+                every { getCount(NonceScope.CSP) } returns 200
+                every { getCount(NonceScope.D2D) } returns 400
+            },
             appRestrictions = mockk {
                 every { getLicenseUsername() } returns "username"
                 every { getLicensePassword() } returns "12345678"
             },
             preferenceService = mockk {
                 every { mustUseThreemaPush() } returns true
+                every { isContactSyncEnabled() } returns true
+            },
+            multiDeviceManager = mockk {
+                every { isMultiDeviceActive } returns true
             },
             timeProvider = TestTimeProvider(utcDate(2026, 4, 13)),
         )
@@ -86,11 +81,16 @@ class GetDebugMetaDataUseCaseTest : AutoCloseKoinTest() {
             uses passphrase:	false
             uses multi device:	true
             uses threema push:	true
+            uses contact sync:	true
 
             # restrictions
             mdm source:	m
             username configured:	true
             password configured:	true
+
+            # nonce counts
+            csp:	200
+            d2d:	400
 
             # app version history
             - 6.4.0 (640) first opened on 2026-04-01T00:00:00Z
@@ -100,7 +100,6 @@ class GetDebugMetaDataUseCaseTest : AutoCloseKoinTest() {
 
     @Test
     fun `generate meta data string in suboptimal conditions`() {
-        // we explicitly declare no MultiDeviceManager here to simulate it being unavailable
         val getDebugMetaDataUseCase = GetDebugMetaDataUseCase(
             identityProvider = mockk {
                 every { hasIdentity() } returns false
@@ -124,8 +123,16 @@ class GetDebugMetaDataUseCaseTest : AutoCloseKoinTest() {
                 every { getLicenseUsername() } returns null
                 every { getLicensePassword() } returns null
             },
+            nonceStore = mockk {
+                every { getCount(NonceScope.CSP) } returns 100
+                every { getCount(NonceScope.D2D) } returns 0
+            },
             preferenceService = mockk {
                 every { mustUseThreemaPush() } returns false
+                every { isContactSyncEnabled() } returns false
+            },
+            multiDeviceManager = mockk {
+                every { isMultiDeviceActive } answers { throw AppNotReadyException() }
             },
             timeProvider = TestTimeProvider(utcDate(2026, 4, 13)),
         )
@@ -149,6 +156,11 @@ class GetDebugMetaDataUseCaseTest : AutoCloseKoinTest() {
             uses passphrase:	null
             uses multi device:	null
             uses threema push:	false
+            uses contact sync:	false
+
+            # nonce counts
+            csp:	100
+            d2d:	0
 
             # app version history
         """.trimIndent().trim()

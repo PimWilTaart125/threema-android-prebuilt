@@ -1,4 +1,4 @@
-import com.android.build.gradle.internal.api.ApkVariantOutputImpl
+import com.android.build.api.variant.FilterConfiguration
 import com.android.build.gradle.internal.tasks.factory.dependsOn
 import config.BuildFeatureFlags
 import config.PublicKeys
@@ -32,10 +32,16 @@ if (gradle.startParameter.taskRequests.toString().contains("Hms")) {
     }
 }
 
+// AGP refuses app bundles when ABI splits produce multiple shrunk-resources files,
+// so splits are disabled for bundle jobs.
+val isBundleTask = gradle.startParameter.taskRequests.any { request ->
+    request.args.any { it.substringAfterLast(':').startsWith("bundle") }
+}
+
 /**
  * Only use the scheme "<major>.<minor>.<patch>" for the appVersion
  */
-val appVersion = "6.6.0"
+val appVersion = "6.7.2"
 
 /**
  * betaSuffix with leading dash (e.g. `-beta1`).
@@ -44,7 +50,18 @@ val appVersion = "6.6.0"
  */
 val betaSuffix = ""
 
-val defaultVersionCode = 1237
+val defaultVersionCode = 1261
+
+/**
+ * Optional prefix for the version code of app bundles (resulting in `prefix * 1_000_000 + defaultVersionCode`),
+ * e.g. `-PbundleVersionCodePrefix=2`. Only needed by builds that have already published bundles with such a prefix.
+ * By default, app bundles use [defaultVersionCode] unaltered.
+ */
+val bundleVersionCodePrefix: Int? = providers.gradleProperty("bundleVersionCodePrefix")
+    .orNull
+    ?.let { value ->
+        value.toIntOrNull() ?: error("bundleVersionCodePrefix must be an integer, but was '$value'")
+    }
 
 /**
  * Map with keystore paths (if found).
@@ -58,8 +75,9 @@ val keystores: Map<String, KeystoreConfig?> = mapOf(
 )
 
 android {
+    // TODO(#198): Avoid duplication
     // NOTE: When adjusting compileSdk, buildToolsVersion or ndkVersion, make sure to also adjust
-    //   `scripts/Dockerfile`, `commonAndroid/build.gradle.kts`, and the image in `.gitlab-ci.yml`
+    //   `scripts/Dockerfile`, `commonAndroid/build.gradle.kts`, `features/emoji`, and the image in `.gitlab-ci.yml`
     compileSdk = 37
     buildToolsVersion = "35.0.0"
     ndkVersion = "28.2.13676358"
@@ -141,7 +159,6 @@ android {
         booleanBuildConfigField("CROSS_PLATFORM_BACKUPS_ENABLED", BuildFeatureFlags["cross_platform_backups"] ?: false)
         booleanBuildConfigField("NEW_CONVERSATION_SCREEN_ENABLED", BuildFeatureFlags["new_conversation_screen"] ?: false)
         booleanBuildConfigField("LOG_TOMBSTONES_FOR_NATIVE_CRASHES", BuildFeatureFlags["log_tombstones"] ?: false)
-        booleanBuildConfigField("EMOJI_REACTION_NOTIFICATIONS_ENABLED", false)
 
         // config fields for action URLs / deep links
         stringBuildConfigField("uriScheme", "threema")
@@ -191,30 +208,13 @@ android {
 
     splits {
         abi {
-            isEnable = true
+            isEnable = !isBundleTask
             reset()
             if (project.hasProperty("noAbiSplits")) {
                 isUniversalApk = true
             } else {
                 include("armeabi-v7a", "x86", "arm64-v8a", "x86_64")
                 isUniversalApk = project.hasProperty("buildUniversalApk")
-            }
-        }
-    }
-
-    // Assign different version code for each output
-    android.applicationVariants.all {
-        outputs.all {
-            if (this is ApkVariantOutputImpl) {
-                val abi = getFilter("ABI")
-                val abiVersionCode = when (abi) {
-                    "armeabi-v7a" -> 2
-                    "arm64-v8a" -> 3
-                    "x86" -> 8
-                    "x86_64" -> 9
-                    else -> 0
-                }
-                versionCodeOverride = abiVersionCode * 1_000_000 + defaultVersionCode
             }
         }
     }
@@ -296,7 +296,6 @@ android {
             stringBuildConfigField("BLOB_MIRROR_SERVER_URL", "https://blob-mirror-{deviceGroupIdPrefix4}.test.threema.ch/{deviceGroupIdPrefix8}")
 
             booleanBuildConfigField("CROSS_PLATFORM_BACKUPS_ENABLED", true)
-            booleanBuildConfigField("EMOJI_REACTION_NOTIFICATIONS_ENABLED", true)
 
             setSentryConfig(SentryConfig.SANDBOX)
         }
@@ -341,7 +340,6 @@ android {
             stringBuildConfigField("actionUrl", "work.test.threema.ch")
 
             booleanBuildConfigField("AVAILABILITY_STATUS_ENABLED", true)
-            booleanBuildConfigField("EMOJI_REACTION_NOTIFICATIONS_ENABLED", true)
 
             stringBuildConfigField("MD_CLIENT_DOWNLOAD_URL", "https://three.ma/mdw")
 
@@ -443,7 +441,6 @@ android {
             stringBuildConfigField("BLOB_MIRROR_SERVER_URL", "https://blob-mirror-{deviceGroupIdPrefix4}.test.threema.ch/{deviceGroupIdPrefix8}")
 
             booleanBuildConfigField("AVAILABILITY_STATUS_ENABLED", true)
-            booleanBuildConfigField("EMOJI_REACTION_NOTIFICATIONS_ENABLED", true)
             booleanBuildConfigField("LOG_TOMBSTONES_FOR_NATIVE_CRASHES", true)
 
             // config fields for action URLs / deep links
@@ -653,12 +650,16 @@ android {
         release {
             isDebuggable = false
             isMinifyEnabled = true
-            isShrinkResources = false // Caused inconsistencies between local and CI builds
-            vcsInfo.include = false // For reproducible builds independent from git history
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-project.txt")
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-threema.txt",
+                "proguard-third-party.txt",
+            )
             ndk {
-                debugSymbolLevel = "FULL" // 'SYMBOL_TABLE'
+                debugSymbolLevel = "FULL"
             }
+            vcsInfo.include = false // For reproducible builds independent of git history
 
             if (keystores["release"] != null) {
                 val releaseSigningConfig = signingConfigs["release"]
@@ -690,7 +691,6 @@ android {
 
     packaging {
         jniLibs {
-            // replacement for extractNativeLibs in AndroidManifest
             useLegacyPackaging = true
         }
         resources {
@@ -805,14 +805,38 @@ composeCompiler {
     stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("stability_config.conf"))
 }
 
-// Only build relevant buildType / flavor combinations
 androidComponents {
+    // Only build relevant buildType / flavor combinations
     beforeVariants { variant ->
         val name = variant.name
         if (variant.buildType == "release" && buildFlavorsWithoutRelease.any { it in name }) {
             variant.enable = false
         }
     }
+
+    // Give each ABI-specific APK its own version code. Outputs without an ABI filter (universal apk,
+    // -PnoAbiSplits) keep the default version code, as do app bundles unless a prefix is configured.
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abi = output.filters
+                .find { it.filterType == FilterConfiguration.FilterType.ABI }
+                ?.identifier
+            val prefix = when {
+                abi != null -> abiVersionCodePrefix(abi)
+                isBundleTask -> bundleVersionCodePrefix
+                else -> null
+            } ?: return@forEach
+            output.versionCode.set(prefix * 1_000_000 + defaultVersionCode)
+        }
+    }
+}
+
+fun abiVersionCodePrefix(abi: String): Int = when (abi) {
+    "armeabi-v7a" -> 2
+    "arm64-v8a" -> 3
+    "x86" -> 8
+    "x86_64" -> 9
+    else -> error("No version code prefix defined for ABI $abi")
 }
 
 dependencies {
@@ -830,6 +854,7 @@ dependencies {
     implementation(project(":domain"))
     implementation(project("::commonAndroid"))
     implementation(project(":common"))
+    implementation(project(":features:emoji"))
     lintChecks(project(":lint-rules"))
 
     // Dependency Injection
@@ -837,6 +862,7 @@ dependencies {
     implementation(libs.koin.androidCompat)
     implementation(libs.koin.annotations)
     implementation(libs.koin.compose)
+    implementation(libs.koin.workmanager)
     testImplementation(libs.koin.test)
     testImplementation(libs.koin.test.junit4)
 
@@ -874,6 +900,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.commonJava8)
     implementation(libs.androidx.lifecycle.extensions)
     implementation(libs.androidx.paging.runtime)
+    implementation(libs.androidx.paging.compose)
     implementation(libs.androidx.sharetarget)
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.window)

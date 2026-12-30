@@ -17,23 +17,20 @@ import ch.threema.common.minus
 import java.io.IOException
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
-import org.koin.core.component.KoinComponent
-import org.koin.core.component.inject
 
 private val logger = getThreemaLogger("SendErrorReportWorker")
 
 class SendErrorReportWorker(
     context: Context,
     workerParameters: WorkerParameters,
-) : CoroutineWorker(context, workerParameters), KoinComponent {
-
-    private val errorRecordStore: ErrorRecordStore by inject()
-    private val sentryService: SentryService by inject()
-    private val timeProvider: TimeProvider by inject()
+    private val errorRecordStore: ErrorRecordStore,
+    private val sentryService: SentryService,
+    private val timeProvider: TimeProvider,
+) : CoroutineWorker(context, workerParameters) {
 
     override suspend fun doWork(): Result {
         errorRecordStore.getConfirmedRecords().forEach { errorRecord ->
-            if (timeProvider.get() - errorRecord.createdAt < MAX_AGE) {
+            if (isStillRelevant(errorRecord)) {
                 try {
                     logger.info("Sending error record {} to Sentry", errorRecord.id)
                     sentryService.sendErrorRecord(errorRecord)
@@ -46,6 +43,10 @@ class SendErrorReportWorker(
         }
         return Result.success()
     }
+
+    private fun isStillRelevant(errorRecord: ErrorRecord): Boolean =
+        timeProvider.get() - errorRecord.createdAt < MAX_AGE &&
+            errorRecord.versionCode == errorRecordStore.currentAppVersionCode
 
     class Scheduler(
         private val workManager: WorkManager,

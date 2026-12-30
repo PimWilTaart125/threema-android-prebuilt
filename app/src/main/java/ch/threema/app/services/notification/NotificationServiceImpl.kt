@@ -10,6 +10,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
@@ -22,16 +23,12 @@ import ch.threema.android.buildPerson
 import ch.threema.android.cancelPendingIntentForActivity
 import ch.threema.android.getPendingIntentForActivity
 import ch.threema.android.getPendingIntentForBroadcast
-import ch.threema.android.getPendingIntentForService
 import ch.threema.app.AppConstants
-import ch.threema.app.BuildConfig
 import ch.threema.app.R
 import ch.threema.app.activities.BackupAdminActivity
 import ch.threema.app.activities.ComposeMessageActivity
-import ch.threema.app.di.injectNullableNonBinding
+import ch.threema.app.di.LazilyCreatedSessionAware
 import ch.threema.app.home.HomeActivity
-import ch.threema.app.messagereceiver.MessageReceiver
-import ch.threema.app.notifications.ForwardSecurityNotificationManager
 import ch.threema.app.notifications.NotificationChannels
 import ch.threema.app.notifications.NotificationGroups
 import ch.threema.app.notifications.NotificationIDs
@@ -48,6 +45,7 @@ import ch.threema.app.services.LockAppService
 import ch.threema.app.services.NotificationPreferenceService
 import ch.threema.app.services.RingtoneService
 import ch.threema.app.services.notification.ConversationNotificationStore.StoreAccessor
+import ch.threema.app.startup.isAppReady
 import ch.threema.app.ui.muteAppliesAt
 import ch.threema.app.usecases.conversation.GetConversationCategoryUseCase
 import ch.threema.app.utils.ConfigUtils
@@ -57,7 +55,6 @@ import ch.threema.app.voip.activities.CallActivity
 import ch.threema.app.voip.activities.GroupCallActivity
 import ch.threema.app.voip.services.VoipCallService
 import ch.threema.app.widget.WidgetUpdater
-import ch.threema.base.SessionScoped
 import ch.threema.base.utils.getThreemaLogger
 import ch.threema.common.TimeProvider
 import ch.threema.common.minus
@@ -87,12 +84,13 @@ import org.koin.core.component.KoinComponent
 
 private val logger = getThreemaLogger("NotificationServiceImpl")
 
-@SessionScoped
 class NotificationServiceImpl(
     appContext: Context,
+    notificationManagerCompat: NotificationManagerCompat,
     private val getConversationCategoryUseCase: GetConversationCategoryUseCase,
     private val lockAppService: LockAppService,
     private val notificationPreferenceService: NotificationPreferenceService,
+    private val contactModelRepository: ContactModelRepository,
     private val ringtoneService: RingtoneService,
     private val preferenceService: PreferenceService,
     private val identityProvider: IdentityProvider,
@@ -100,24 +98,23 @@ class NotificationServiceImpl(
     private val doNotDisturbUtil: DoNotDisturbUtil,
     private val timeProvider: TimeProvider,
     private val widgetUpdater: WidgetUpdater,
-) : BaseNotificationService(appContext), NotificationService, KoinComponent {
+    private val contactService: ContactService,
+    private val groupService: GroupService,
+) : BaseNotificationService(appContext, notificationManagerCompat), NotificationService, KoinComponent, LazilyCreatedSessionAware {
 
     private val conversationNotificationStore = ConversationNotificationStore()
     private var visibleConversationId: ConversationId? = null
 
-    private val fsNotificationManager by lazy {
-        ForwardSecurityNotificationManager(
-            appContext,
-            preferenceService,
-        )
+    override suspend fun onSessionStarted() {
+        NotificationChannels.createOrMigrateNotificationChannels(appContext)
     }
 
-    private val contactService: ContactService? by injectNullableNonBinding()
-    private val contactModelRepository: ContactModelRepository? by injectNullableNonBinding()
-    private val groupService: GroupService? by injectNullableNonBinding()
-
-    init {
+    override fun onCreatedDuringSession() {
         NotificationChannels.createOrMigrateNotificationChannels(appContext)
+    }
+
+    override suspend fun onSessionEnded() {
+        cancelConversationNotificationsOnLockApp()
     }
 
     override fun recreateNotificationChannels() {
@@ -132,9 +129,8 @@ class NotificationServiceImpl(
     }
 
     override fun showGroupCallNotification(group: GroupModelOld, contactModelData: ContactModelData) {
-        val groupService = groupService
-        if (groupService == null) {
-            logger.error("Group service is null; cannot show notification")
+        if (!isAppReady()) {
+            logger.error("cannot show group call notification, app is not ready")
             return
         }
 
@@ -255,7 +251,7 @@ class NotificationServiceImpl(
             return
         }
 
-        if (notificationPreferenceService.getWizardRunning()) {
+        if (preferenceService.isOnboardingWizardRunning()) {
             logger.debug("Wizard in progress. Notification suppressed.")
             return
         }
@@ -421,10 +417,10 @@ class NotificationServiceImpl(
                         setLocusId(LocusIdCompat(conversationIdObfuscated.value))
                     }
 
-                    val replyPendingIntent = getPendingIntentForService(
+                    val replyPendingIntent = getPendingIntentForBroadcast(
                         context = appContext,
                         requestCode = currentConversationHandle.getRequestCode(ConversationNotificationAction.REPLY),
-                        intent = NotificationActionService.createReplyIntent(
+                        intent = NotificationActionReceiver.createReplyIntent(
                             appContext,
                             conversationId,
                         ),
@@ -432,20 +428,20 @@ class NotificationServiceImpl(
                         flags = FLAG_UPDATE_CURRENT or FLAG_MUTABLE,
                     )
 
-                    val markReadPendingIntent = getPendingIntentForService(
+                    val markReadPendingIntent = getPendingIntentForBroadcast(
                         context = appContext,
                         requestCode = currentConversationHandle.getRequestCode(ConversationNotificationAction.MARK_AS_READ),
-                        intent = NotificationActionService.createMarkAsReadIntent(
+                        intent = NotificationActionReceiver.createMarkAsReadIntent(
                             appContext,
                             conversationId,
                         ),
                         flags = FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE or FLAG_ONE_SHOT,
                     )
 
-                    val ackPendingIntent = getPendingIntentForService(
+                    val ackPendingIntent = getPendingIntentForBroadcast(
                         context = appContext,
                         requestCode = currentConversationHandle.getRequestCode(ConversationNotificationAction.ACK),
-                        intent = NotificationActionService.createAckIntent(
+                        intent = NotificationActionReceiver.createAckIntent(
                             appContext,
                             conversationId,
                             messageNotification.messageId,
@@ -453,10 +449,10 @@ class NotificationServiceImpl(
                         flags = FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE or FLAG_ONE_SHOT,
                     )
 
-                    val decPendingIntent = getPendingIntentForService(
+                    val decPendingIntent = getPendingIntentForBroadcast(
                         context = appContext,
                         requestCode = currentConversationHandle.getRequestCode(ConversationNotificationAction.DEC),
-                        intent = NotificationActionService.createDecIntent(
+                        intent = NotificationActionReceiver.createDecIntent(
                             appContext,
                             conversationId,
                             messageNotification.messageId,
@@ -533,6 +529,7 @@ class NotificationServiceImpl(
                     shouldUseLight = notificationPreferenceService.isLegacyGroupNotificationLightEnabled(),
                 )
             }
+
             is ContactConversationId -> {
                 NotificationSchema(
                     shouldVibrate = notificationPreferenceService.isLegacyNotificationVibrate(),
@@ -540,6 +537,7 @@ class NotificationServiceImpl(
                     shouldUseLight = notificationPreferenceService.isLegacyNotificationLightEnabled(),
                 )
             }
+
             else -> throw IllegalStateException("Unsupported messageReceiver")
         }
 
@@ -575,12 +573,6 @@ class NotificationServiceImpl(
         conversationHandle: NotificationConversationHandle,
         messageNotifications: List<ConversationMessageNotification>,
     ): NotificationCompat.MessagingStyle? {
-        val contactService = contactService
-            ?: run {
-                logger.warn("Contact service is null")
-                return null
-            }
-
         val userIdentity = identityProvider.getIdentity()
             ?: return null
         val userPerson = buildUserPerson(
@@ -596,7 +588,7 @@ class NotificationServiceImpl(
             .setGroupConversation(isGroupConversation)
 
         messageNotifications.take(NotificationCompat.MessagingStyle.MAXIMUM_RETAINED_MESSAGES)
-            .map { notification ->
+            .flatMap { notification ->
                 val messageText = notification.message
                 val created = notification.createdAt.toEpochMilli()
                 val person =
@@ -611,20 +603,54 @@ class NotificationServiceImpl(
                     } else {
                         null
                     }
-                val message = NotificationCompat.MessagingStyle.Message(messageText, created, person)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && notification.thumbnailMimeType != null) {
-                    notification.getOrCreateThumbnail()
-                        ?.let { thumbnailUri ->
-                            message.setData(notification.thumbnailMimeType, thumbnailUri)
-                        }
-                }
-                message
+                buildMessageRows(
+                    notification = notification,
+                    person = person,
+                    created = created,
+                    messageText = messageText,
+                )
             }
             .reversed()
-            .forEach { message ->
-                messagingStyle.addMessage(message)
-            }
+            .forEach(messagingStyle::addMessage)
         return messagingStyle
+    }
+
+    private fun buildMessageRows(
+        notification: ConversationNotification,
+        person: Person?,
+        created: Long,
+        messageText: CharSequence,
+    ): List<NotificationCompat.MessagingStyle.Message> = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && notification.thumbnailMimeType != null) {
+            notification
+                .getOrCreateThumbnail()
+                ?.let { thumbnailUri ->
+                    // Add 1 to have this thumbnail notification rendered below the actual message (caption) notification
+                    val timestamp = created + 1L
+                    add(
+                        NotificationCompat.MessagingStyle.Message(
+                            /* text = */
+                            "",
+                            /* timestamp = */
+                            timestamp,
+                            /* person = */
+                            person,
+                        ).apply {
+                            setData(notification.thumbnailMimeType, thumbnailUri)
+                        },
+                    )
+                }
+        }
+        add(
+            NotificationCompat.MessagingStyle.Message(
+                /* text = */
+                messageText,
+                /* timestamp = */
+                created,
+                /* person = */
+                person,
+            ),
+        )
     }
 
     /**
@@ -638,18 +664,6 @@ class NotificationServiceImpl(
         conversationHandle: NotificationConversationHandle,
         reactionNotifications: List<ConversationReactionNotification>,
     ): NotificationCompat.MessagingStyle? {
-        val contactService = contactService
-            ?: run {
-                logger.warn("Contact service is null")
-                return null
-            }
-
-        val contactModelRepository = contactModelRepository
-            ?: run {
-                logger.warn("Contact model repository is null")
-                return null
-            }
-
         val userIdentity = identityProvider.getIdentity()
             ?: return null
         val userPerson = buildUserPerson(
@@ -684,38 +698,12 @@ class NotificationServiceImpl(
                     } else {
                         null
                     }
-                val messages = mutableListOf<NotificationCompat.MessagingStyle.Message>()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && reactionNotification.thumbnailMimeType != null) {
-                    reactionNotification
-                        .getOrCreateThumbnail()
-                        ?.let { thumbnailUri ->
-                            // Add 1 to have this thumbnail notification rendered below the actual message (caption) notification
-                            val timestamp = messageTimestamp + 1L
-                            messages.add(
-                                NotificationCompat.MessagingStyle.Message(
-                                    /* text = */
-                                    "",
-                                    /* timestamp = */
-                                    timestamp,
-                                    /* person = */
-                                    messagePerson,
-                                ).apply {
-                                    setData(reactionNotification.thumbnailMimeType, thumbnailUri)
-                                },
-                            )
-                        }
-                }
-                messages.add(
-                    NotificationCompat.MessagingStyle.Message(
-                        /* text = */
-                        messageText,
-                        /* timestamp = */
-                        messageTimestamp,
-                        /* person = */
-                        messagePerson,
-                    ),
+                buildMessageRows(
+                    notification = reactionNotification,
+                    person = messagePerson,
+                    messageText = messageText,
+                    created = messageTimestamp,
                 )
-                messages
             }
             .reversed()
             .forEach(messagingStyle::addMessage)
@@ -791,12 +779,14 @@ class NotificationServiceImpl(
                         showMarkAsReadAction = true
                     }
                 }
+
                 is GroupConversationId -> {
                     if (unreadMessagesCount == 1) {
                         addAction(getThumbsUpAction(ackPendingIntent))
                     }
                     showMarkAsReadAction = true
                 }
+
                 is DistributionListConversationId -> {
                     // no dedicated actions for distribution list messages
                     showMarkAsReadAction = false
@@ -1068,10 +1058,6 @@ class NotificationServiceImpl(
         )
     }
 
-    override fun showForwardSecurityMessageRejectedNotification(messageReceiver: MessageReceiver<*>) {
-        fsNotificationManager.showForwardSecurityNotification(messageReceiver)
-    }
-
     override fun showSafeBackupFailed(fullDaysSinceLastBackup: Int) {
         val notification = buildNotification(appContext, NotificationChannels.NOTIFICATION_CHANNEL_ALERT) {
             val content = appContext.getString(R.string.safe_failed_notification, fullDaysSinceLastBackup)
@@ -1101,7 +1087,7 @@ class NotificationServiceImpl(
         )
     }
 
-    override fun showNewSyncedContactsNotification(contactModels: List<ContactModel>) {
+    override fun showNewSyncedContactsNotification(contactModels: Set<ContactModel>) {
         if (contactModels.isEmpty()) {
             return
         }
@@ -1173,16 +1159,12 @@ class NotificationServiceImpl(
     }
 
     override fun showEmojiReactionNotification(reactionNotification: ConversationReactionNotification) {
-        if (!BuildConfig.EMOJI_REACTION_NOTIFICATIONS_ENABLED) {
-            return
-        }
-
         if (ConfigUtils.hasInvalidCredentials()) {
             logger.debug("Credentials are not (or no longer) valid. Suppressing reaction notification.")
             return
         }
 
-        if (notificationPreferenceService.getWizardRunning()) {
+        if (preferenceService.isOnboardingWizardRunning()) {
             logger.debug("Wizard in progress. Reaction notification suppressed.")
             return
         }
@@ -1237,7 +1219,7 @@ class NotificationServiceImpl(
     }
 
     override fun cancelEmojiReactionNotification(conversationId: ConversationId, messageUid: MessageUid) {
-        if (!BuildConfig.EMOJI_REACTION_NOTIFICATIONS_ENABLED) {
+        if (conversationId is DistributionListConversationId) {
             return
         }
         accessExclusively { accessor ->
@@ -1305,13 +1287,11 @@ class NotificationServiceImpl(
         }
 
         val contentText: String? = if (!isPrivateConversation && showMessagePreviewsBySetting) {
-            contactModelRepository?.let { repo ->
-                headerReaction.resolveNotificationContentPrivate(
-                    context = appContext,
-                    contactModelRepository = repo,
-                    contactNameFormat = preferenceService.getContactNameFormat(),
-                )
-            }
+            headerReaction.resolveNotificationContentPrivate(
+                context = appContext,
+                contactModelRepository = contactModelRepository,
+                contactNameFormat = preferenceService.getContactNameFormat(),
+            )
         } else {
             headerReaction.resolveNotificationContentPublic(appContext)
         }
@@ -1365,8 +1345,8 @@ class NotificationServiceImpl(
             }
 
             setContentIntent(
-                createPendingIntentForConversation(
-                    conversationId = conversationId,
+                createPendingIntentForConversationJumpToMessage(
+                    message = headerReaction.targetMessage,
                     requestCode = conversationHandle.getRequestCode(ConversationNotificationAction.OPEN),
                 ),
             )
@@ -1387,6 +1367,17 @@ class NotificationServiceImpl(
             defaultChannelId = defaultChannelId,
         )
         notifyConversationsSummary(defaultChannelId)
+    }
+
+    private fun createPendingIntentForConversationJumpToMessage(message: MessageModel, requestCode: Int): PendingIntent {
+        val intent = ComposeMessageActivity.createIntentJumpToMessage(appContext, message)
+            .setFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_NO_USER_ACTION,
+            )
+        return createPendingIntentWithTaskStack(intent, requestCode)
     }
 
     override fun cancelAllConversationNotifications(conversationId: ConversationId) {
@@ -1456,6 +1447,7 @@ class NotificationServiceImpl(
                             notificationTriggerPolicyOverride = notificationTriggerPolicyOverride,
                             rawMessageText = conversationNotification.rawMessage,
                         )
+
                         is ConversationReactionNotification -> !notificationTriggerPolicyOverride.muteAppliesAt(timeProvider.get())
                     }
                 }

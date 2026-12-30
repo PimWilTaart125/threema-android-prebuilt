@@ -108,6 +108,10 @@ interface PreferenceService {
         }
     }
 
+    fun setOnboardingWizardRunning(running: Boolean)
+
+    fun isOnboardingWizardRunning(): Boolean
+
     fun getTheme(): Theme
 
     fun setTheme(theme: Theme)
@@ -259,6 +263,8 @@ interface PreferenceService {
     fun setArePrivateChatsHidden(hidden: Boolean)
 
     fun watchArePrivateChatsHidden(): Flow<Boolean>
+
+    fun isContactSyncEnabled(): Boolean
 
     fun watchIsContactSyncEnabled(): Flow<Boolean>
 
@@ -509,9 +515,9 @@ interface PreferenceService {
 
     fun setLastLegacyDataBackupTimestamp(timestamp: Instant?)
 
-    fun getLocalDataBackupPassword(): LocalDataBackupPassword?
+    suspend fun getLocalDataBackupPassword(): LocalDataBackupPassword?
 
-    fun setLocalDataBackupPassword(localDataBackupPassword: LocalDataBackupPassword?)
+    suspend fun setLocalDataBackupPassword(localDataBackupPassword: LocalDataBackupPassword?)
 
     fun getLastLocalDataBackupInfo(): LastLocalDataBackupInfo?
 

@@ -4,11 +4,13 @@ import android.content.Context
 import android.webkit.MimeTypeMap
 import androidx.annotation.VisibleForTesting
 import androidx.annotation.WorkerThread
+import ch.threema.app.BuildConfig
 import ch.threema.base.utils.getThreemaLogger
 import ch.threema.common.TimeProvider
 import ch.threema.common.UUIDGenerator
 import ch.threema.common.takeUnlessEmpty
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -24,6 +26,7 @@ constructor(
     private val recordsDirectory: File,
     private val timeProvider: TimeProvider,
     private val uuidGenerator: UUIDGenerator,
+    override val currentAppVersionCode: Int,
 ) : ErrorRecordStore {
     @WorkerThread
     override fun storeFatalError(e: Throwable) {
@@ -83,12 +86,17 @@ constructor(
                 )
             },
             createdAt = timeProvider.get(),
+            versionCode = currentAppVersionCode,
         )
 
-        recordsDirectory.mkdir()
-        val recordFile = ErrorRecordFile.Pending.create(recordsDirectory, id, message)
-        recordFile.write().use { outputStream ->
-            Json.encodeToStream(errorRecord, outputStream)
+        try {
+            recordsDirectory.mkdir()
+            val recordFile = ErrorRecordFile.Pending.create(recordsDirectory, id, message)
+            recordFile.write().use { outputStream ->
+                Json.encodeToStream(errorRecord, outputStream)
+            }
+        } catch (e: IOException) {
+            logger.error("Failed to store error (message: {})", message, e)
         }
     }
 
@@ -185,6 +193,7 @@ constructor(
             recordsDirectory = getRecordsDirectory(context),
             timeProvider = timeProvider,
             uuidGenerator = uuidGenerator,
+            currentAppVersionCode = BuildConfig.DEFAULT_VERSION_CODE,
         )
 
         private fun getRecordsDirectory(context: Context): File =

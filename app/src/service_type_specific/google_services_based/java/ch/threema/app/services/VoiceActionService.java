@@ -38,10 +38,13 @@ public class VoiceActionService extends SearchActionVerificationClientService {
     private MessageService messageService;
     private LifetimeService lifetimeService;
     private NotificationService notificationService;
+    private ConversationService conversationService;
     private ContactService contactService;
     private LockAppService lockAppService;
 
     private static final String CHANNEL_ID_GOOGLE_ASSISTANT = "Voice_Actions";
+
+    private static final int CONNECTION_LINGER_MS = 5000;
 
     private static final int FG_SERVICE_TYPE =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
@@ -121,14 +124,14 @@ public class VoiceActionService extends SearchActionVerificationClientService {
             @Override
             public void onError(String errorMessage) {
                 logger.debug("Error sending audio message: {}", errorMessage);
-                lifetimeService.releaseConnectionLinger(TAG, PollingHelper.CONNECTION_LINGER);
+                lifetimeService.releaseConnectionLinger(TAG, CONNECTION_LINGER_MS);
             }
 
             @Override
             public void onCompleted() {
                 logger.debug("Audio message sent");
-                messageService.markConversationAsRead(messageReceiver, notificationService);
-                lifetimeService.releaseConnectionLinger(TAG, PollingHelper.CONNECTION_LINGER);
+                messageService.markConversationAsRead(messageReceiver, conversationService, notificationService);
+                lifetimeService.releaseConnectionLinger(TAG, CONNECTION_LINGER_MS);
             }
         });
         return true;
@@ -151,14 +154,14 @@ public class VoiceActionService extends SearchActionVerificationClientService {
                     if (!sendAudioMessage(messageReceiver, intent, message) && message != null && !message.isEmpty()) {
                         try {
                             messageService.sendText(message, messageReceiver);
-                            messageService.markConversationAsRead(messageReceiver, notificationService);
+                            messageService.markConversationAsRead(messageReceiver, conversationService, notificationService);
 
                             logger.debug("Message sent to: {}", identity);
                         } catch (Exception e) {
                             logger.error("Exception", e);
                         }
 
-                        lifetimeService.releaseConnectionLinger(TAG, PollingHelper.CONNECTION_LINGER);
+                        lifetimeService.releaseConnectionLinger(TAG, CONNECTION_LINGER_MS);
                     }
                 }
             }
@@ -172,6 +175,7 @@ public class VoiceActionService extends SearchActionVerificationClientService {
                 this.messageService = serviceManager.getMessageService();
                 this.lifetimeService = serviceManager.getLifetimeService();
                 this.notificationService = serviceManager.getNotificationService();
+                this.conversationService = serviceManager.getConversationService();
                 this.contactService = serviceManager.getContactService();
                 this.lockAppService = serviceManager.getLockAppService();
             } catch (Exception e) {
